@@ -13,12 +13,30 @@ tags: [ 'Entware', rTorrent', 'rutorrent', 'nginx', 'php' ]
 ### Install required base packages
 
 ```bash
-$ opkg install bash curl ffmpeg git git-http gzip htop iotop mediainfo mktorrent\
-nano nginx-ssl php8 php8-cli php8-fpm php8-mod-bcmath php8-mod-ctype\
-php8-mod-curl php8-mod-filter php8-mod-opcache php8-mod-phar php8-mod-session\
-php8-mod-xml procps-ng-pgrep python3 python3-pip rtorrent-rpc socat unrar\
-unzip wget-ssl
+$ opkg install bash curl ffmpeg git git-http gzip htop iotop mediainfo\
+mktorrent nano nginx-ssl php8 php8-cli php8-fpm php8-mod-bcmath\
+php8-mod-ctype php8-mod-curl php8-mod-dom php8-mod-fileinfo php8-mod-filter\
+php8-mod-mbstring php8-mod-opcache php8-mod-openssl php8-mod-phar\
+php8-mod-session php8-mod-xml php8-mod-zip procps-ng-pgrep python3 python3-pip\
+rtorrent-rpc socat unrar unzip wget-ssl
 ```
+
+!!! note
+    The PHP extensions above are not optional decoration. Leaving one out
+    disables plugins silently, or worse, throws a fatal on every call:  
+    - `mbstring` - `tracklabels` and `_getdir` call `mb_strtolower()`. Without
+    it the directory picker returns a 500 and `tracklabels` fatals on *every*
+    request.  
+    - `dom` - `extsearch`  
+    - `openssl` - `xmpp`  
+    - `zip` - `source`  
+    - `fileinfo` - `tracklabels`  
+
+    ruTorrent also needs a GNU `stat`, because `php/utility/lfs.php` calls it
+    with `-Lc%d:%i:%f:%h:%u:%g:%s:%X:%Y:%Z:%B:%b`. On QNAP the system binary
+    at `/usr/bin/stat` accepts that, which is what `$pathToExternals` below
+    points at. If your device has no GNU `stat` there, install the
+    `coreutils-stat` package and use `/opt/bin/stat` instead.
 
 ### Configure rTorrent
 
@@ -112,6 +130,7 @@ PROCS=rtorrent
 ARGS="-D -n -o import=/share/data/.rtorrent/.rtorrent.rc"
 DESC=$PROCS
 PATH=/opt/sbin:/opt/bin:/opt/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+ulimit -n 8192   # rtorrent derives network.max_open_files from this
 
 ansi_red="\033[1;31m";
 ansi_white="\033[1;37m";
@@ -157,17 +176,16 @@ stop() {
             echo -e -n "$ansi_white Shutting down $PROC... $ansi_std"
             kill "$(pgrep -x -f "$PROC $ARGS")" 2>/dev/null
             COUNTER=0
-            LIMIT=10
-            while [ -n "$(pgrep -x -f "$PROC $ARGS")" -a "$COUNTER" -le "$LIMIT" ]; do
+            LIMIT=${RTORRENT_STOP_TIMEOUT:-300}
+            while [ -n "$(pgrep -x -f "$PROC $ARGS")" -a "$COUNTER" -lt "$LIMIT" ]; do
                 sleep 1;
                 COUNTER=$((COUNTER + 1))
             done
-            rm /opt/var/run/rtorrent.sock
             ;;
         kill)
             echo -e -n "$ansi_white Killing $PROC... $ansi_std"
             kill -9 "$(pgrep -x -f "$PROC $ARGS")" 2>/dev/null
-            rm /opt/var/run/rtorrent.sock
+            sleep 1
             ;;
     esac
 
@@ -175,6 +193,7 @@ stop() {
         echo -e "       $ansi_red failed. $ansi_std"
         return 255
     else
+        rm -f /opt/var/run/rtorrent.sock
         echo -e "       $ansi_green done. $ansi_std"
         return 0
     fi
@@ -200,7 +219,9 @@ for PROC in $PROCS; do
             check && stop
             ;;
         restart)
-            check > /dev/null && stop
+            if check > /dev/null; then
+                stop || exit 255
+            fi
             start
             ;;
         check)
@@ -219,6 +240,22 @@ Then run:
 ```bash
 $ chmod +x /opt/etc/init.d/S85rtorrent
 ```
+
+!!! note
+    The `ulimit -n 8192` line matters once you are seeding more than a few
+    hundred torrents. rTorrent does not take the file-descriptor limit
+    directly, it scales `network.max_open_files` from it. Inheriting the
+    default soft limit of 1024 leaves rTorrent capped at 128 open files, so it
+    churns descriptors constantly reopening them. Check the effective value
+    with:
+
+    ```bash
+    $ grep 'open files' /proc/$(pgrep -f 'rtorrent -D -n')/limits
+    ```
+
+    Match on the command line with `-f`. rTorrent names its main thread
+    `rtorrent main`, so `pgrep -x rtorrent`, which matches against `comm`,
+    finds nothing.
 
 ### Install and configure ruTorrent
 
@@ -300,7 +337,7 @@ Add the following:
                 "php"    => '/opt/bin/php-cli',
                 "pgrep"  => '/opt/bin/pgrep',
                 "python" => '/opt/bin/python3',
-                "stat"   => '/opt/bin/stat'
+                "stat"   => '/usr/bin/stat'
         );
 
         $localHostedMode = true;                // Set to true if rTorrent is hosted on the SAME machine as ruTorrent
@@ -449,7 +486,29 @@ For PHP-FPM:
 $ nano /opt/etc/php8-fpm.d/www.conf
 user = admin
 env[PATH] = /opt/bin:/opt/sbin:/bin:/sbin:/usr/bin:/usr/sbin:/usr/bin/X11:/usr/local/sbin:/usr/local/bin
+
+pm.max_children = 20
+pm.start_servers = 4
+pm.min_spare_servers = 2
+pm.max_spare_servers = 6
+
+slowlog = /opt/var/log/php8-fpm.slow.log
+request_slowlog_timeout = 5s
 ```
+
+!!! note
+    The packaged default is `pm.max_children = 5`. ruTorrent fires several
+    requests per poll tick, so a single browser tab can occupy most of that on
+    its own, and `check_port` can hold a worker for up to `$httpTimeOut`
+    seconds waiting on an external site. Watch for
+    `server reached pm.max_children setting` in `/opt/var/log/php8-fpm.log`.
+
+    Each worker is bounded by `memory_limit` (128M above), so 20 workers is a
+    2.5G worst case. Size it down on a device with little RAM.
+
+    `request_slowlog_timeout` is worth setting before you need it. Any request
+    over the threshold is dumped to `slowlog` with a full PHP backtrace, which
+    turns "the UI froze" into an exact function and line.
 
 #### Allow PHP-FPM to run as root
 
@@ -729,3 +788,81 @@ $ /opt/etc/init.d/S85rtorrent start
     ```
 
 You should now be all set! :tada:
+
+### Maintenance
+
+#### Restarting rTorrent with a large session
+
+rTorrent flushes its session to disk on shutdown, and how long that takes
+depends on how much state is dirty rather than on the torrent count alone.
+Two measurements on the same machine at roughly 2450 torrents: a stop with a
+stale session took about 80 seconds, while one taken shortly after a
+`session.save` completed in 13. The init file above waits up to
+`RTORRENT_STOP_TIMEOUT` seconds (300 by default), which covers both, and
+removes the socket only once the process has actually exited, so `restart` is
+safe to use:
+
+```bash
+$ /opt/etc/init.d/S85rtorrent restart
+```
+
+Override the timeout for a very large session:
+
+```bash
+$ RTORRENT_STOP_TIMEOUT=600 /opt/etc/init.d/S85rtorrent restart
+```
+
+!!! warning
+    Entware's stock `rc.func`, and earlier revisions of this guide, wait only
+    ten seconds and then `rm` the socket unconditionally. Once a shutdown runs
+    past those ten seconds the socket is unlinked while rTorrent still holds
+    it, `stop()` returns failure, the dispatch ignores that failure and calls
+    `start()`, and `start()` sees the still-dying process and reports "already
+    running". rTorrent ends up stopped with no socket, and the script prints
+    success. If you are running an older copy, check that `stop()` removes the
+    socket only after confirming the process is gone.
+
+#### Upgrading Entware packages
+
+!!! warning
+    `opkg upgrade php8` can leave PHP unable to start. PHP links against a
+    specific `libxml2` soname, but the dependency is declared unversioned, so
+    opkg happily upgrades PHP while leaving an older `libxml2` in place. Both
+    binaries then fail with:
+
+    ```
+    error while loading shared libraries: libxml2.so.16: cannot open shared object file
+    ```
+
+    Upgrade `libxml2` in the same transaction. Note that `libxslt` and
+    `python3-lxml` link the *old* soname, so upgrade those together or they
+    break instead. Check what needs what before restarting anything:
+
+    ```bash
+    $ ldd /opt/bin/php8-fpm | grep -E 'libxml2|not found'
+    ```
+
+!!! warning
+    A `python3` minor-version bump (3.11 to 3.13, say) moves
+    `site-packages` and strands everything installed with `pip`, including
+    `cloudscraper` for the `_cloudflare` plugin. `pip` itself goes too, so
+    reinstall it before anything else. This is the one case that genuinely
+    needs `--force-reinstall`, because the package version is unchanged and
+    only its install path moved, so refresh the index first (see the warning
+    below):
+
+    ```bash
+    $ opkg update
+    $ opkg install --force-reinstall python3-pip
+    $ python3 -m pip install cloudscraper==1.2.71
+    ```
+
+    The old tree is left behind at `/opt/lib/python3.<old>` and is dead
+    weight once nothing references it.
+
+!!! warning
+    Avoid `opkg install --force-reinstall` unless you have checked the package
+    is actually downloadable. It removes the installed copy *before* fetching
+    the replacement, so a stale index (the `.ipk` listed but missing from the
+    feed) leaves you with the package uninstalled and no way to put it back.
+    Run `opkg update` first, and prefer a plain `opkg install`.
