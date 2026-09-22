@@ -132,6 +132,10 @@ DESC=$PROCS
 PATH=/opt/sbin:/opt/bin:/opt/usr/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ulimit -n 8192   # rtorrent derives network.max_open_files from this
 
+SOCKET=/opt/var/run/rtorrent.sock
+LOGFILE=/opt/var/log/rtorrent.log
+CRASHDIR=/share/data/.rtorrent/crashes
+
 ansi_red="\033[1;31m";
 ansi_white="\033[1;37m";
 ansi_green="\033[1;32m";
@@ -151,6 +155,19 @@ start() {
         echo -e "            $ansi_yellow already running. $ansi_std"
         return 0
     fi
+
+    # A crash never runs stop(), so the socket is left behind and rtorrent
+    # will not bind over an existing one.
+    [ -S "$SOCKET" ] && rm -f "$SOCKET"
+
+    # log.open_file truncates on startup. Keep a log that recorded an error
+    # or a crash dump before it is overwritten, newest 20 retained.
+    if [ -s "$LOGFILE" ] && grep -qE '^[0-9]+ [CE] |---DUMP---' "$LOGFILE" 2>/dev/null; then
+        mkdir -p "$CRASHDIR"
+        cp -p "$LOGFILE" "$CRASHDIR/rtorrent-$(date +%Y%m%d-%H%M%S).log"
+        ls -1t "$CRASHDIR"/rtorrent-*.log 2>/dev/null | tail -n +21 | while read -r f; do rm -f "$f"; done
+    fi
+
     $PROC $ARGS > /dev/null 2>&1 &
     COUNTER=0
     LIMIT=10
@@ -193,7 +210,7 @@ stop() {
         echo -e "       $ansi_red failed. $ansi_std"
         return 255
     else
-        rm -f /opt/var/run/rtorrent.sock
+        rm -f "$SOCKET"
         echo -e "       $ansi_green done. $ansi_std"
         return 0
     fi
@@ -821,6 +838,32 @@ $ RTORRENT_STOP_TIMEOUT=600 /opt/etc/init.d/S85rtorrent restart
     running". rTorrent ends up stopped with no socket, and the script prints
     success. If you are running an older copy, check that `stop()` removes the
     socket only after confirming the process is gone.
+
+#### After a crash
+
+rTorrent can die without ever running `stop()`, which leaves two problems
+behind. The init file above clears both on the next `start`.
+
+The SCGI socket stays on disk, and rTorrent will not bind over an existing
+one, so a start after a crash would fail. `start()` removes the socket when no
+rTorrent process is running.
+
+`log.open_file` truncates the log on startup, so the restart that follows a
+crash destroys the crash dump that explains it. `start()` first copies a log
+containing an `E` or `C` level line, or a `---DUMP---` block, into
+`/share/data/.rtorrent/crashes/`, keeping the newest 20. `log.append_file`
+would be the tidier fix but does not exist in 0.9.8.
+
+!!! note
+    0.9.8 has a long-standing crash,
+    `internal_error: 'priority_queue_erase(...) could not find item in queue.'`,
+    reported upstream as
+    [rtorrent#1192](https://github.com/rakshasa/rtorrent/issues/1192) and still
+    open. It is raised from the command scheduler, so it is the `schedule2`
+    entries above that trigger it, and heavy transfer activity makes it more
+    likely. The proposed fix in
+    [PR#1134](https://github.com/rakshasa/rtorrent/pull/1134) was closed
+    unmerged.
 
 #### Upgrading Entware packages
 
