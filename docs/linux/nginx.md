@@ -116,7 +116,7 @@ $ openssl ca -name CA_default -gencrl \
 #### User certificate generation:
 
 ```bash
-$ openssl genrsa -des3 -out /etc/ssl/ca/certs/users/USERNAME.key 1024
+$ openssl genrsa -des3 -out /etc/ssl/ca/certs/users/USERNAME.key 4096
 $ openssl req -new -key /etc/ssl/ca/certs/users/USERNAME.key \
     -out /etc/ssl/ca/certs/users/USERNAME.csr
 $ openssl x509 -req -days 1095 \
