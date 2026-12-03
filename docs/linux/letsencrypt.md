@@ -54,8 +54,6 @@ Add the following to the Nginx HTTPS vhost:
     ssl_session_timeout 5m;
     ssl_prefer_server_ciphers on;
     ssl_session_tickets off;
-    ssl_stapling on;
-    ssl_stapling_verify on;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384;
     add_header Strict-Transport-Security "max-age=15768000; includeSubDomains; preload"; # six month
@@ -73,7 +71,6 @@ For Apache:
     SSLOpenSSLConfCmd DHParameters /etc/letsencrypt/live/your_domain.tld/dhparam.pem
     # Requires Apache 2.4.36 & OpenSSL 1.1.1
     SSLProtocol -all +TLSv1.3 +TLSv1.2
-    SSLOpenSSLConfCmd Curves X25519:secp521r1:secp384r1:prime256v1
     # Older versions
     # SSLProtocol All -SSLv2 -SSLv3 -TLSv1 -TLSv1.1
     SSLHonorCipherOrder On
@@ -82,8 +79,6 @@ For Apache:
     Header always set X-Content-Type-Options nosniff
     # Requires Apache >= 2.4
     SSLCompression off
-    SSLUseStapling on
-    SSLStaplingCache "shmcb:logs/stapling-cache(150000)"
     # Requires Apache >= 2.4.11
     SSLSessionTickets Off
 ```
@@ -93,7 +88,7 @@ For Apache:
 Setup autorenewal of all the certificates:
 ```bash
 $ crontab -e
-30 3 * * 0 /usr/bin/certbot -q renew --renew-hook "systemctl reload nginx"
+30 3 * * * /usr/bin/certbot -q renew --renew-hook "systemctl reload nginx"
 ```
 
 ### DNS-01 challenge
@@ -139,8 +134,6 @@ Add the following to the Nginx HTTPS vhost:
     ssl_session_timeout 5m;
     ssl_prefer_server_ciphers on;
     ssl_session_tickets off;
-    ssl_stapling on;
-    ssl_stapling_verify on;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384;
     add_header Strict-Transport-Security "max-age=15768000; includeSubDomains; preload"; # six month
@@ -158,7 +151,6 @@ For Apache:
     SSLOpenSSLConfCmd DHParameters /etc/letsencrypt/live/your_domain.tld/dhparam.pem
     # Requires Apache 2.4.36 & OpenSSL 1.1.1
     SSLProtocol -all +TLSv1.3 +TLSv1.2
-    SSLOpenSSLConfCmd Curves X25519:secp521r1:secp384r1:prime256v1
     # Older versions
     # SSLProtocol All -SSLv2 -SSLv3 -TLSv1 -TLSv1.1
     SSLHonorCipherOrder On
@@ -167,8 +159,6 @@ For Apache:
     Header always set X-Content-Type-Options nosniff
     # Requires Apache >= 2.4
     SSLCompression off
-    SSLUseStapling on
-    SSLStaplingCache "shmcb:logs/stapling-cache(150000)"
     # Requires Apache >= 2.4.11
     SSLSessionTickets Off
 ```
@@ -178,7 +168,7 @@ For Apache:
 Setup autorenewal of all the certificates:
 ```bash
 $ crontab -e
-30 3 * * 0 /usr/bin/certbot -q renew --renew-hook "systemctl reload nginx"
+30 3 * * * /usr/bin/certbot -q renew --renew-hook "systemctl reload nginx"
 ```
 
 !!! hint
@@ -197,19 +187,30 @@ $ cd /tmp
 $ git clone https://github.com/acmesh-official/acme.sh.git
 $ cd acme.sh
 $ ./acme.sh --install --nocron --home /opt/etc/acme.sh --accountemail "user@example.com"
-$ nano /opt/etc/acme.sh/dnsapi/dns_ovh.sh
+```
 
-# set your variables
-#Application Key
-OVH_AK="foo"
+Export the DNS provider's credentials; acme.sh saves them on the first issue.
+Don't edit `dnsapi/dns_ovh.sh`, an acme.sh upgrade overwrites it.
 
-#Application Secret
-OVH_AS="bar"
+```bash
+$ export OVH_AK="foo"   # Application Key
+$ export OVH_AS="bar"   # Application Secret
+$ export OVH_CK="foobar"   # Consumer Key
+```
 
-#Consumer Key
-OVH_CK="foobar"
+Request a certificate with a P-384 key. `--reloadcmd` is saved and runs after
+every renewal; without it the web server keeps the old certificate until its
+next restart.
 
-$ /opt/etc/acme.sh/acme.sh --home /opt/etc/acme.sh --server letsencrypt --issue -d example.com --dns dns_ovh
+```bash
+$ /opt/etc/acme.sh/acme.sh --home /opt/etc/acme.sh --server letsencrypt --issue \
+    -d example.com --dns dns_ovh --keylength ec-384 \
+    --reloadcmd "/opt/sbin/nginx -t -q && /opt/sbin/nginx -s reload"
+```
+
+Check daily; acme.sh renews when a certificate is due:
+
+```bash
 $ crontab -e
-30 3 * * 0 "/opt/etc/acme.sh/acme.sh" --cron --home "/opt/etc/acme.sh/" > /dev/null
+30 3 * * * "/opt/etc/acme.sh/acme.sh" --cron --home "/opt/etc/acme.sh/" > /dev/null
 ```

@@ -578,7 +578,7 @@ http {
     # SSL Settings
     ##
 
-    ssl_protocols TLSv1 TLSv1.1 TLSv1.2; # Dropping SSLv3, ref: POODLE
+    ssl_protocols TLSv1.2 TLSv1.3;
     ssl_prefer_server_ciphers on;
 
     ##
@@ -680,8 +680,6 @@ server {
     ssl_session_timeout 5m;
     ssl_prefer_server_ciphers on;
     ssl_session_tickets off;
-    ssl_stapling on;
-    ssl_stapling_verify on;
     ssl_protocols TLSv1.2 TLSv1.3;
     ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305:DHE-RSA-AES128-GCM-SHA256:DHE-RSA-AES256-GCM-SHA384;
     add_header Strict-Transport-Security "max-age=15768000" always; # six month
@@ -746,35 +744,32 @@ $ cd acme.sh/
 $ ./acme.sh --install --nocron --home /opt/etc/acme.sh --accountemail "user@example.com"
 ```
 
-Configure your DNS provider API keys:
+Export your Cloudflare API token (permission Zone > DNS > Edit) and IDs. acme.sh
+saves them in the domain's configuration on the first issue; don't edit
+`dnsapi/dns_cf.sh`, an acme.sh upgrade overwrites it.
 
 ```bash
-$ nano /opt/etc/acme.sh/dnsapi/dns_cf.sh
-#!/opt/bin/bash
-
-#
-#CF_Key="sdfsdfsdfljlbjkljlkjsdfoiwje"
-#
-#CF_Email="xxxx@sss.com"
-
-CF_Token="foo"
-CF_Account_ID="bar"
-CF_Zone_ID="foobar"
-
-CF_Api="https://api.cloudflare.com/client/v4"
+$ export CF_Token="foo"
+$ export CF_Account_ID="bar"
+$ export CF_Zone_ID="foobar"
 ```
 
-Generate TLS certificate:
+Generate a TLS certificate with a P-384 key. `--reloadcmd` is saved and runs
+after every renewal; without it nginx keeps serving the old certificate until
+its next restart. If nginx isn't running yet, this first run reports a reload
+error; the certificate is still issued.
 
 ```bash
-$ /opt/etc/acme.sh/acme.sh --home /opt/etc/acme.sh --server letsencrypt --issue -d example.com --dns dns_cf
+$ /opt/etc/acme.sh/acme.sh --home /opt/etc/acme.sh --server letsencrypt --issue \
+    -d rutorrent.example.com --dns dns_cf --keylength ec-384 \
+    --reloadcmd "/opt/sbin/nginx -t -q && /opt/sbin/nginx -s reload"
 ```
 
-Setup a cronjob to automatically renew your certificate:
+Setup a daily cronjob; acme.sh renews when a certificate is due:
 
 ```bash
 $ crontab -e
-30 3 * * 0 "/opt/etc/acme.sh/acme.sh" --cron --home "/opt/etc/acme.sh" > /dev/null
+30 3 * * * "/opt/etc/acme.sh/acme.sh" --cron --home "/opt/etc/acme.sh" > /dev/null
 ```
 
 Setup a Diffie-Helmann key as follows:
